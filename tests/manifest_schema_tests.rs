@@ -104,11 +104,9 @@ fn starter_manifest_cards_json_exists_parses_and_validates() {
     assert!(manifest.cards.iter().any(|c| c.card_type == CardType::Chart));
     assert!(manifest.cards.iter().any(|c| c.card_type == CardType::Number));
     assert!(manifest.cards.iter().any(|c| c.card_type == CardType::Text));
-
-    // Starter template cards default to enabled: false until discovery review (SPEC §6.2)
     assert!(
-        manifest.cards.iter().all(|c| !c.enabled),
-        "starter template cards should start disabled before discovery review"
+        manifest.cards.iter().filter(|c| c.enabled).count() <= MAX_ENABLED_CARDS,
+        "enabled cards must not exceed OpenBot hard limit"
     );
 }
 
@@ -573,5 +571,51 @@ fn validates_number_and_text_format_guardrails() {
                 .exit_code(),
             2
         );
+    }
+}
+
+// ============================================================================
+// 6. Phase 2 Optional Category Slug & agent_status Collector (DB-11, SPEC §10.4)
+// ============================================================================
+
+#[test]
+fn phase2_accepts_agent_status_collector_and_validates_optional_category() {
+    assert!(
+        REGISTERED_LOCAL_COLLECTORS.contains(&"agent_status"),
+        "REGISTERED_LOCAL_COLLECTORS must include `agent_status`"
+    );
+
+    // Valid omitted category (backward compatible with Phase 1)
+    let without_cat = minimal_local_number_card("no-cat", true);
+    let m0 = parse_and_validate(&manifest_with_cards(vec![without_cat])).unwrap();
+    assert_eq!(m0.cards[0].category, None);
+
+    // Valid category slugs (1..=32 chars, ^[a-z0-9][a-z0-9_-]{0,31}$) + agent_status collector
+    let valid_32 = format!("a{}", "b".repeat(31));
+    for cat in ["a", "kpi", "host", "openbot-runtime", "db_1", valid_32.as_str()] {
+        let mut card = minimal_local_number_card("agent-card", true);
+        card["category"] = json!(cat);
+        card["source"] = json!({ "kind": "local", "collector": "agent_status" });
+        let m = parse_and_validate(&manifest_with_cards(vec![card]))
+            .unwrap_or_else(|e| panic!("valid category `{cat}` must pass: {e}"));
+        assert_eq!(m.cards[0].category.as_deref(), Some(cat));
+    }
+
+    // Invalid category slugs rejected with exit code 2
+    let too_long = format!("a{}", "b".repeat(32)); // 33 chars
+    for bad_cat in [
+        "",
+        "-leading-hyphen",
+        "_leading_under",
+        "UpperCase",
+        "has space",
+        "has.dot",
+        too_long.as_str(),
+    ] {
+        let mut card = minimal_local_number_card("bad-cat-card", true);
+        card["category"] = json!(bad_cat);
+        let err = parse_and_validate(&manifest_with_cards(vec![card]))
+            .expect_err(&format!("invalid category `{bad_cat}` must be rejected"));
+        assert_eq!(err.exit_code(), 2);
     }
 }

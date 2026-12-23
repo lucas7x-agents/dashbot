@@ -38,6 +38,7 @@ pub const REGISTERED_LOCAL_COLLECTORS: &[&str] = &[
     "socket_states",
     "top_processes",
     "system_summary",
+    "agent_status",
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,6 +200,8 @@ pub struct CardFormat {
 pub struct CardDefinition {
     pub id: String,
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
     pub title: String,
     pub request: String,
     #[serde(rename = "type")]
@@ -289,6 +292,14 @@ impl CardManifest {
             }
             if !seen_ids.insert(card.id.as_str()) {
                 errors.push(format!("{prefix}: duplicate card id"));
+            }
+
+            if let Some(cat) = &card.category {
+                if !is_valid_category(cat) {
+                    errors.push(format!(
+                        "{prefix}: category must match ^[a-z0-9][a-z0-9_-]{{0,31}}$ (got `{cat}`)"
+                    ));
+                }
             }
 
             let title_trimmed = card.title.trim();
@@ -472,4 +483,18 @@ fn validate_format(
             }
         }
     }
+}
+
+fn is_valid_category(cat: &str) -> bool {
+    let bytes = cat.as_bytes();
+    if bytes.is_empty() || bytes.len() > 32 {
+        return false;
+    }
+    let first = bytes[0];
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return false;
+    }
+    bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_' || *b == b'-')
 }

@@ -12,6 +12,8 @@ pub const DEFAULT_PROMETHEUS_URL: &str = "http://prometheus:9090";
 pub const DEFAULT_REFRESH_SECONDS: u32 = 60;
 pub const DEFAULT_HTTP_TIMEOUT_SECONDS: u64 = 5;
 pub const DEFAULT_MAX_CHART_ROWS: usize = 15;
+pub const DEFAULT_KANBAN_CLI_PATH: &str = "/data/OpenBot/Shared/tools/kanban/kanban";
+pub const DEFAULT_AGENTS_DIR: &str = "/data/OpenBot/Agents";
 
 pub const MIN_REFRESH_SECONDS: u32 = 10;
 pub const MAX_REFRESH_SECONDS: u32 = 86_400;
@@ -48,6 +50,7 @@ pub struct CliOverrides {
     pub prometheus_url: Option<String>,
     pub config_path: Option<PathBuf>,
     pub root_dir: Option<PathBuf>,
+    pub kanban_cli_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +58,8 @@ pub struct EnvOverrides {
     pub prometheus_url: Option<String>,
     pub config_path: Option<PathBuf>,
     pub root_dir: Option<PathBuf>,
+    pub kanban_cli_path: Option<PathBuf>,
+    pub agents_dir: Option<PathBuf>,
 }
 
 impl EnvOverrides {
@@ -63,6 +68,8 @@ impl EnvOverrides {
             prometheus_url: non_empty_env("PROMETHEUS_URL"),
             config_path: non_empty_env("DASHBOT_CONFIG").map(PathBuf::from),
             root_dir: non_empty_env("DASHBOT_ROOT").map(PathBuf::from),
+            kanban_cli_path: non_empty_env("DASHBOT_KANBAN_CLI").map(PathBuf::from),
+            agents_dir: non_empty_env("DASHBOT_AGENTS_DIR").map(PathBuf::from),
         }
     }
 }
@@ -77,6 +84,8 @@ struct FileConfig {
     default_refresh_seconds: Option<u32>,
     http_timeout_seconds: Option<u64>,
     max_chart_rows: Option<usize>,
+    kanban_cli_path: Option<PathBuf>,
+    agents_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -86,6 +95,8 @@ pub struct AppConfig {
     pub default_refresh_seconds: u32,
     pub http_timeout_seconds: u64,
     pub max_chart_rows: usize,
+    pub kanban_cli_path: PathBuf,
+    pub agents_dir: PathBuf,
 }
 
 impl AppConfig {
@@ -144,12 +155,33 @@ impl AppConfig {
             )));
         }
 
+        let kanban_cli_path = cli
+            .kanban_cli_path
+            .clone()
+            .or_else(|| env.kanban_cli_path.clone())
+            .or(file_cfg.kanban_cli_path)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_KANBAN_CLI_PATH));
+        if kanban_cli_path.to_string_lossy().trim().is_empty() {
+            return Err(ConfigError::new("kanban_cli_path must not be empty"));
+        }
+
+        let agents_dir = env
+            .agents_dir
+            .clone()
+            .or(file_cfg.agents_dir)
+            .unwrap_or_else(|| PathBuf::from(DEFAULT_AGENTS_DIR));
+        if agents_dir.to_string_lossy().trim().is_empty() {
+            return Err(ConfigError::new("agents_dir must not be empty"));
+        }
+
         Ok(Self {
             root_dir,
             prometheus_url,
             default_refresh_seconds,
             http_timeout_seconds,
             max_chart_rows,
+            kanban_cli_path,
+            agents_dir,
         })
     }
 

@@ -6,10 +6,71 @@
   },
   "cards": [
     {
-      "id": "prom-targets-up",
-      "enabled": false,
-      "title": "Prometheus Targets",
-      "request": "How many Prometheus scrape targets are currently up?",
+      "id": "kpi-host-cpu",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Host CPU",
+      "request": "Show current host CPU utilization percentage (5m average)",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100)"
+      },
+      "format": {
+        "unit": "%",
+        "decimals": 1,
+        "caption": "host cpu (5m avg)"
+      }
+    },
+    {
+      "id": "kpi-host-ram",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Host RAM",
+      "request": "Show current host memory usage percentage",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100"
+      },
+      "format": {
+        "unit": "%",
+        "decimals": 1,
+        "caption": "host memory used"
+      }
+    },
+    {
+      "id": "kpi-host-disk",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Host Disk",
+      "request": "Show current host root filesystem disk usage percentage",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "(1 - (node_filesystem_avail_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"} / node_filesystem_size_bytes{mountpoint=\"/\",fstype!~\"tmpfs|overlay\"})) * 100"
+      },
+      "format": {
+        "unit": "%",
+        "decimals": 1,
+        "caption": "host root /dev/sda1"
+      }
+    },
+    {
+      "id": "kpi-docker-services",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Docker Services",
+      "request": "How many Prometheus Docker scrape targets are currently up?",
       "type": "number",
       "layout": { "cols": 1, "rows": 1 },
       "refresh": { "enabled": true, "every_seconds": 60 },
@@ -18,20 +79,144 @@
         "mode": "targets"
       },
       "format": {
-        "caption": "targets healthy"
+        "caption": "docker services up"
       }
     },
     {
-      "id": "local-disk-usage",
-      "enabled": false,
-      "title": "Disk Usage by Mount",
-      "request": "Show current disk usage percent across mounted filesystems",
+      "id": "kpi-openbot-agents",
+      "enabled": true,
+      "category": "kpi",
+      "title": "OpenBot Agents",
+      "request": "How many OpenBot agents are enabled and currently busy?",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "agent_status"
+      }
+    },
+    {
+      "id": "kpi-host-load",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Host 1m Load",
+      "request": "Show current host 1-minute load average",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "node_load1"
+      },
+      "format": {
+        "decimals": 2,
+        "caption": "host 1m load avg"
+      }
+    },
+    {
+      "id": "kpi-host-uptime",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Host Uptime",
+      "request": "Show host uptime in days",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "(time() - node_boot_time_seconds) / 86400"
+      },
+      "format": {
+        "unit": "d",
+        "decimals": 1,
+        "caption": "host uptime"
+      }
+    },
+    {
+      "id": "kpi-data-stores",
+      "enabled": true,
+      "category": "kpi",
+      "title": "Data Stores",
+      "request": "How many core data stores (PostgreSQL and Redis) are up?",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "(sum(pg_up) or vector(0)) + (sum(redis_up) or vector(0))"
+      },
+      "format": {
+        "decimals": 0,
+        "caption": "of 2 data stores up"
+      }
+    },
+    {
+      "id": "host-cpu-trend",
+      "enabled": true,
+      "category": "host",
+      "title": "Host CPU Trend (1h)",
+      "request": "Show host CPU utilization trend over the last hour",
       "type": "chart",
       "layout": { "cols": 2, "rows": 2 },
       "refresh": { "enabled": true, "every_seconds": 60 },
       "source": {
-        "kind": "local",
-        "collector": "disk_usage"
+        "kind": "prometheus",
+        "mode": "range",
+        "query": "label_replace(100 - (avg(rate(node_cpu_seconds_total{mode=\"idle\"}[5m])) * 100), \"series\", \"Host CPU\", \"\", \"\")",
+        "window_seconds": 3600,
+        "points": 12,
+        "label_key": "series"
+      },
+      "format": {
+        "chart_type": "line",
+        "unit": "%",
+        "max_rows": 12,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "host-ram-trend",
+      "enabled": true,
+      "category": "host",
+      "title": "Host RAM Trend (1h)",
+      "request": "Show host memory usage trend over the last hour",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "range",
+        "query": "label_replace((1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100, \"series\", \"Host RAM\", \"\", \"\")",
+        "window_seconds": 3600,
+        "points": 12,
+        "label_key": "series"
+      },
+      "format": {
+        "chart_type": "area",
+        "unit": "%",
+        "max_rows": 12,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "host-disk-mounts",
+      "enabled": true,
+      "category": "host",
+      "title": "Host Disk Mounts",
+      "request": "Show host filesystem usage percentage across non-ephemeral mounts",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "(1 - (node_filesystem_avail_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*\",mountpoint!~\"/boot.*\"} / node_filesystem_size_bytes{fstype!~\"tmpfs|overlay|squashfs|nsfs|ramfs|fuse.*\",mountpoint!~\"/boot.*\"})) * 100",
+        "label_key": "mountpoint",
+        "top_k": 10
       },
       "format": {
         "chart_type": "bar",
@@ -42,19 +227,335 @@
       }
     },
     {
-      "id": "local-system-summary",
-      "enabled": false,
-      "title": "System Summary",
-      "request": "Show host uptime, load average, and memory overview",
+      "id": "host-network-rx-tx",
+      "enabled": true,
+      "category": "host",
+      "title": "Host Network I/O (1h)",
+      "request": "Show host network RX+TX throughput in KB/s over the last hour",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "range",
+        "query": "sum by (device) (rate(node_network_receive_bytes_total{device!~\"lo|veth.*|br-.*|docker.*\"}[5m]) + rate(node_network_transmit_bytes_total{device!~\"lo|veth.*|br-.*|docker.*\"}[5m])) / 1024",
+        "window_seconds": 3600,
+        "points": 12,
+        "label_key": "device"
+      },
+      "format": {
+        "chart_type": "line",
+        "unit": "KB/s",
+        "max_rows": 12,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "docker-targets-health",
+      "enabled": true,
+      "category": "docker",
+      "title": "Docker Targets Health",
+      "request": "Show live health status for all active Prometheus Docker scrape targets",
       "type": "text",
-      "layout": { "cols": 2, "rows": 1 },
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "targets"
+      },
+      "format": {
+        "max_lines": 12
+      }
+    },
+    {
+      "id": "docker-scrape-duration",
+      "enabled": true,
+      "category": "docker",
+      "title": "Docker Scrape Latency",
+      "request": "Show Prometheus scrape duration in milliseconds per Docker service job",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "scrape_duration_seconds * 1000",
+        "label_key": "job",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "unit": "ms",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "openbot-agent-roster",
+      "enabled": true,
+      "category": "agents",
+      "title": "OpenBot Agent Roster",
+      "request": "Show each OpenBot agent's role, ready/busy state, slots, and claimed Kanban task",
+      "type": "text",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "agent_status"
+      },
+      "format": {
+        "max_lines": 12
+      }
+    },
+    {
+      "id": "openbot-kanban-pipeline",
+      "enabled": true,
+      "category": "agents",
+      "title": "OpenBot Kanban Pipeline",
+      "request": "Show Kanban task counts grouped by workflow stage",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "agent_status",
+        "params": {
+          "view": "pipeline"
+        }
+      },
+      "format": {
+        "chart_type": "bar",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 0
+      }
+    },
+    {
+      "id": "postgres-db-sizes",
+      "enabled": true,
+      "category": "databases",
+      "title": "PostgreSQL Database Sizes",
+      "request": "Show PostgreSQL database sizes in MB excluding templates",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "pg_database_size_bytes{datname!~\"template.*\"} / 1048576",
+        "label_key": "datname",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "unit": "MB",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "postgres-connections",
+      "enabled": true,
+      "category": "databases",
+      "title": "PostgreSQL Connections",
+      "request": "Show active PostgreSQL backend connections per database",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "sum by (datname) (pg_stat_database_numbackends{datname!~\"template.*\"})",
+        "label_key": "datname",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 0
+      }
+    },
+    {
+      "id": "redis-memory-trend",
+      "enabled": true,
+      "category": "databases",
+      "title": "Redis Memory Trend (1h)",
+      "request": "Show Redis used memory in MB over the last hour",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "range",
+        "query": "label_replace(redis_memory_used_bytes / 1048576, \"series\", \"Redis MB\", \"\", \"\")",
+        "window_seconds": 3600,
+        "points": 12,
+        "label_key": "series"
+      },
+      "format": {
+        "chart_type": "area",
+        "unit": "MB",
+        "max_rows": 12,
+        "decimals": 2
+      }
+    },
+    {
+      "id": "redis-ops-rate",
+      "enabled": true,
+      "category": "databases",
+      "title": "Redis Command Rate (1h)",
+      "request": "Show Redis commands processed per second over the last hour",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "range",
+        "query": "label_replace(rate(redis_commands_processed_total[5m]), \"series\", \"Commands/s\", \"\", \"\")",
+        "window_seconds": 3600,
+        "points": 12,
+        "label_key": "series"
+      },
+      "format": {
+        "chart_type": "line",
+        "unit": "ops/s",
+        "max_rows": 12,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "traefik-requests-by-service",
+      "enabled": true,
+      "category": "proxy",
+      "title": "Traefik Requests by Service",
+      "request": "Show total Traefik requests grouped by backend service",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "sum by (service) (traefik_service_requests_total)",
+        "label_key": "service",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 0
+      }
+    },
+    {
+      "id": "traefik-requests-by-status",
+      "enabled": true,
+      "category": "proxy",
+      "title": "Traefik Requests by Status",
+      "request": "Show Traefik entrypoint request totals grouped by HTTP status code",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "sum by (code) (traefik_entrypoint_requests_total)",
+        "label_key": "code",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 0
+      }
+    },
+    {
+      "id": "openbot-container-summary",
+      "enabled": true,
+      "category": "openbot-runtime",
+      "title": "OpenBot Container Summary",
+      "request": "Show OpenBot container uptime, CPU, memory, and workspace overview",
+      "type": "text",
+      "layout": { "cols": 2, "rows": 2 },
       "refresh": { "enabled": true, "every_seconds": 60 },
       "source": {
         "kind": "local",
         "collector": "system_summary"
       },
       "format": {
-        "max_lines": 8
+        "max_lines": 10
+      }
+    },
+    {
+      "id": "openbot-top-processes",
+      "enabled": true,
+      "category": "openbot-runtime",
+      "title": "OpenBot Container Top Processes",
+      "request": "Show top OpenBot container processes by resident memory (RSS)",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "top_processes"
+      },
+      "format": {
+        "chart_type": "bar",
+        "unit": "MB",
+        "horizontal": true,
+        "max_rows": 8,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "docker-containers-ram",
+      "enabled": false,
+      "category": "docker",
+      "title": "Docker Containers RAM",
+      "request": "Show top 10 Docker containers by memory working set in MB",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "topk(10, container_memory_working_set_bytes{name!=\"\"} / 1048576)",
+        "label_key": "name",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "unit": "MB",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "docker-containers-cpu",
+      "enabled": false,
+      "category": "docker",
+      "title": "Docker Containers CPU",
+      "request": "Show top 10 Docker containers by CPU utilization percentage",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "instant",
+        "query": "topk(10, rate(container_cpu_usage_seconds_total{name!=\"\"}[5m]) * 100)",
+        "label_key": "name",
+        "top_k": 10
+      },
+      "format": {
+        "chart_type": "bar",
+        "unit": "%",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 1
       }
     }
   ]

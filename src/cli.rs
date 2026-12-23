@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Parser, Subcommand};
 
+use crate::collectors::agents::collect_agent_status_card;
 use crate::collectors::formatters::RUNTIME_EXIT_CODE;
 use crate::collectors::local::collect_local_card;
 use crate::collectors::prometheus::collect_prometheus_card;
@@ -12,8 +13,8 @@ use crate::config::{AppConfig, CliOverrides, EnvOverrides, CONFIG_EXIT_CODE};
 use crate::discovery::local::{discover_local, SysRoot};
 use crate::discovery::prometheus::discover_prometheus;
 use crate::discovery::report::{write_discovery_reports, DiscoverySnapshot};
-use crate::manifest::planner::{build_plan, parse_current_dashboard_json};
-use crate::manifest::schema::{CardManifest, CardSource};
+use crate::manifest::planner::{build_plan, hydrate_plan, parse_current_dashboard_json};
+use crate::manifest::schema::{CardDefinition, CardManifest, CardSource};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CliError {
@@ -75,6 +76,10 @@ pub struct Cli {
     #[arg(long = "prometheus-url", global = true)]
     pub prometheus_url: Option<String>,
 
+    /// Path to the OpenBot Kanban CLI binary for agent_status collection
+    #[arg(long = "kanban-cli", global = true)]
+    pub kanban_cli: Option<PathBuf>,
+
     #[command(subcommand)]
     pub command: Commands,
 }
@@ -103,6 +108,10 @@ pub enum Commands {
         /// Optional path to current dashboard list JSON for idempotent diffing
         #[arg(long)]
         current: Option<PathBuf>,
+
+        /// Hydrate Add/Update actions with live collected chart/number/text payloads
+        #[arg(long = "with-content")]
+        with_content: bool,
     },
 }
 
@@ -118,6 +127,7 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         prometheus_url: cli.prometheus_url,
         config_path: cli.config,
         root_dir: cli.root,
+        kanban_cli_path: cli.kanban_cli,
     };
     let env_overrides = EnvOverrides::from_process_env();
     let cfg = AppConfig::load(&overrides, &env_overrides, &default_root())
@@ -127,7 +137,10 @@ pub fn run(cli: Cli) -> Result<(), CliError> {
         Commands::Discover => run_discover(&cfg),
         Commands::Validate { probe } => run_validate(&cfg, probe),
         Commands::Collect { card } => run_collect(&cfg, &card),
-        Commands::Plan { current } => run_plan(&cfg, current.as_deref()),
+        Commands::Plan {
+            current,
+            with_content,
+        } => run_plan(&cfg, current.as_deref(), with_content),
     }
 }
 
@@ -147,6 +160,21 @@ fn run_discover(cfg: &AppConfig) -> Result<(), CliError> {
     Ok(())
 }
 
+fn collect_card_output(cfg: &AppConfig, card: &CardDefinition) -> Result<String, CliError> {
+    match &card.source {
+        CardSource::Local { collector, .. } if collector == "agent_status" => {
+            collect_agent_status_card(card, &cfg.kanban_cli_path, &cfg.agents_dir)
+                .map_err(|err| CliError::runtime(err.to_string()))
+        }
+        CardSource::Local { .. } => collect_local_card(card, &SysRoot::system(), &cfg.root_dir)
+            .map_err(|err| CliError::runtime(err.to_string())),
+        CardSource::Prometheus { .. } => {
+            collect_prometheus_card(card, &cfg.prometheus_url, cfg.http_timeout_seconds)
+                .map_err(|err| CliError::runtime(err.to_string()))
+        }
+    }
+}
+
 fn run_validate(cfg: &AppConfig, probe: bool) -> Result<(), CliError> {
     let manifest_path = cfg.manifest_dir().join("cards.json");
     let manifest =
@@ -155,16 +183,8 @@ fn run_validate(cfg: &AppConfig, probe: bool) -> Result<(), CliError> {
     let enabled_count = manifest.cards.iter().filter(|c| c.enabled).count();
     if probe {
         for card in manifest.cards.iter().filter(|c| c.enabled) {
-            match &card.source {
-                CardSource::Local { .. } => {
-                    collect_local_card(card, &SysRoot::system(), &cfg.root_dir)
-                        .map_err(|err| CliError::runtime(format!("probe `{}` failed: {err}", card.id)))?;
-                }
-                CardSource::Prometheus { .. } => {
-                    collect_prometheus_card(card, &cfg.prometheus_url, cfg.http_timeout_seconds)
-                        .map_err(|err| CliError::runtime(format!("probe `{}` failed: {err}", card.id)))?;
-                }
-            }
+            collect_card_output(cfg, card)
+                .map_err(|err| CliError::runtime(format!("probe `{}` failed: {err}", card.id)))?;
         }
         println!(
             "Manifest valid ({enabled_count} enabled cards probed ok): {}",
@@ -191,20 +211,16 @@ fn run_collect(cfg: &AppConfig, card_id: &str) -> Result<(), CliError> {
         .find(|c| c.id == card_id)
         .ok_or_else(|| CliError::runtime(format!("unknown card id `{card_id}`")))?;
 
-    let output = match &card.source {
-        CardSource::Local { .. } => collect_local_card(card, &SysRoot::system(), &cfg.root_dir)
-            .map_err(|err| CliError::runtime(err.to_string()))?,
-        CardSource::Prometheus { .. } => {
-            collect_prometheus_card(card, &cfg.prometheus_url, cfg.http_timeout_seconds)
-                .map_err(|err| CliError::runtime(err.to_string()))?
-        }
-    };
-
+    let output = collect_card_output(cfg, card)?;
     println!("{output}");
     Ok(())
 }
 
-fn run_plan(cfg: &AppConfig, current_path: Option<&Path>) -> Result<(), CliError> {
+fn run_plan(
+    cfg: &AppConfig,
+    current_path: Option<&Path>,
+    with_content: bool,
+) -> Result<(), CliError> {
     let manifest_path = cfg.manifest_dir().join("cards.json");
     let manifest =
         CardManifest::load_file(&manifest_path).map_err(|err| CliError::config(err.to_string()))?;
@@ -229,8 +245,22 @@ fn run_plan(cfg: &AppConfig, current_path: Option<&Path>) -> Result<(), CliError
         current_cards.as_deref(),
     );
 
-    let json = serde_json::to_string_pretty(&plan)
-        .map_err(|err| CliError::runtime(format!("failed to serialize plan JSON: {err}")))?;
+    let json = if with_content {
+        let hydrated = hydrate_plan(plan, |card_id| {
+            let card = manifest
+                .cards
+                .iter()
+                .find(|c| c.id == card_id)
+                .ok_or_else(|| CliError::runtime(format!("unknown card id `{card_id}`")))?;
+            collect_card_output(cfg, card)
+        })?;
+        serde_json::to_string_pretty(&hydrated)
+            .map_err(|err| CliError::runtime(format!("failed to serialize plan JSON: {err}")))?
+    } else {
+        serde_json::to_string_pretty(&plan)
+            .map_err(|err| CliError::runtime(format!("failed to serialize plan JSON: {err}")))?
+    };
+
     println!("{json}");
     Ok(())
 }

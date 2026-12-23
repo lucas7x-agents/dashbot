@@ -26,8 +26,8 @@ use std::path::{Path, PathBuf};
 
 use dashbot::config::{
     validate_prometheus_url, AppConfig, CliOverrides, EnvOverrides, CONFIG_EXIT_CODE,
-    DEFAULT_HTTP_TIMEOUT_SECONDS, DEFAULT_MAX_CHART_ROWS, DEFAULT_PROMETHEUS_URL,
-    DEFAULT_REFRESH_SECONDS,
+    DEFAULT_AGENTS_DIR, DEFAULT_HTTP_TIMEOUT_SECONDS, DEFAULT_KANBAN_CLI_PATH,
+    DEFAULT_MAX_CHART_ROWS, DEFAULT_PROMETHEUS_URL, DEFAULT_REFRESH_SECONDS,
 };
 use serde_json::Value;
 use tempfile::TempDir;
@@ -131,6 +131,8 @@ fn example_config_json_matches_builtin_defaults() {
     assert_eq!(json["default_refresh_seconds"], DEFAULT_REFRESH_SECONDS);
     assert_eq!(json["http_timeout_seconds"], DEFAULT_HTTP_TIMEOUT_SECONDS);
     assert_eq!(json["max_chart_rows"], DEFAULT_MAX_CHART_ROWS);
+    assert_eq!(json["kanban_cli_path"], DEFAULT_KANBAN_CLI_PATH);
+    assert_eq!(json["agents_dir"], DEFAULT_AGENTS_DIR);
 }
 
 // ============================================================================
@@ -446,4 +448,75 @@ fn load_accepts_boundary_numeric_settings() {
             .expect("upper refresh boundary 86400 and min max_chart_rows 1 must pass");
     assert_eq!(cfg_max.default_refresh_seconds, 86400);
     assert_eq!(cfg_max.max_chart_rows, 1);
+}
+
+// ============================================================================
+// 6. Phase 2 Kanban CLI & Agents Dir Config Precedence (DB-11, SPEC §10.4)
+// ============================================================================
+
+#[test]
+fn phase2_kanban_cli_and_agents_dir_defaults_and_precedence() {
+    let tmp = TempDir::new().unwrap();
+
+    // Built-in defaults
+    let cfg_default =
+        AppConfig::load(&CliOverrides::default(), &EnvOverrides::default(), tmp.path()).unwrap();
+    assert_eq!(
+        cfg_default.kanban_cli_path,
+        PathBuf::from(DEFAULT_KANBAN_CLI_PATH)
+    );
+    assert_eq!(cfg_default.agents_dir, PathBuf::from(DEFAULT_AGENTS_DIR));
+
+    // File overrides defaults
+    write_json(
+        &tmp.path().join("config/dashbot.json"),
+        r#"{
+            "kanban_cli_path": "/opt/file/kanban",
+            "agents_dir": "/opt/file/agents"
+        }"#,
+    );
+    let cfg_file =
+        AppConfig::load(&CliOverrides::default(), &EnvOverrides::default(), tmp.path()).unwrap();
+    assert_eq!(cfg_file.kanban_cli_path, PathBuf::from("/opt/file/kanban"));
+    assert_eq!(cfg_file.agents_dir, PathBuf::from("/opt/file/agents"));
+
+    // Env overrides file
+    let env = EnvOverrides {
+        kanban_cli_path: Some(PathBuf::from("/opt/env/kanban")),
+        agents_dir: Some(PathBuf::from("/opt/env/agents")),
+        ..Default::default()
+    };
+    let cfg_env = AppConfig::load(&CliOverrides::default(), &env, tmp.path()).unwrap();
+    assert_eq!(cfg_env.kanban_cli_path, PathBuf::from("/opt/env/kanban"));
+    assert_eq!(cfg_env.agents_dir, PathBuf::from("/opt/env/agents"));
+
+    // CLI overrides env for kanban_cli_path
+    let cli = CliOverrides {
+        kanban_cli_path: Some(PathBuf::from("/opt/cli/kanban")),
+        ..Default::default()
+    };
+    let cfg_cli = AppConfig::load(&cli, &env, tmp.path()).unwrap();
+    assert_eq!(cfg_cli.kanban_cli_path, PathBuf::from("/opt/cli/kanban"));
+    assert_eq!(cfg_cli.agents_dir, PathBuf::from("/opt/env/agents"));
+}
+
+#[test]
+fn phase2_rejects_empty_kanban_cli_path_or_agents_dir() {
+    let tmp = TempDir::new().unwrap();
+    write_json(
+        &tmp.path().join("config/dashbot.json"),
+        r#"{ "kanban_cli_path": "   " }"#,
+    );
+    let err = AppConfig::load(&CliOverrides::default(), &EnvOverrides::default(), tmp.path())
+        .expect_err("blank kanban_cli_path must fail");
+    assert_eq!(err.exit_code(), CONFIG_EXIT_CODE);
+
+    let tmp2 = TempDir::new().unwrap();
+    write_json(
+        &tmp2.path().join("config/dashbot.json"),
+        r#"{ "agents_dir": "" }"#,
+    );
+    let err2 = AppConfig::load(&CliOverrides::default(), &EnvOverrides::default(), tmp2.path())
+        .expect_err("blank agents_dir must fail");
+    assert_eq!(err2.exit_code(), CONFIG_EXIT_CODE);
 }

@@ -513,6 +513,11 @@ pub fn collect_local_card_with_cpu_sample(
                 )),
             }
         }
+        "agent_status" => crate::collectors::agents::collect_agent_status_card(
+            card,
+            Path::new(crate::config::DEFAULT_KANBAN_CLI_PATH),
+            Path::new(crate::config::DEFAULT_AGENTS_DIR),
+        ),
         other => Err(FormatError::new(format!("unknown local collector `{other}`"))),
     }
 }

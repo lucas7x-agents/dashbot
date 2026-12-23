@@ -251,3 +251,190 @@ pub fn parse_current_dashboard_json(raw: &str) -> Result<Vec<ExistingDashboardCa
         .map(|w| w.cards)
         .map_err(|err| format!("failed to parse current dashboard JSON: {err}"))
 }
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardContent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chart: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "lowercase")]
+pub enum HydratedPlanAction {
+    Add {
+        card_id: String,
+        title: String,
+        request: String,
+        #[serde(rename = "type")]
+        card_type: CardType,
+        cols: u8,
+        rows: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refresh: Option<RefreshSpec>,
+        position: usize,
+        #[serde(flatten)]
+        content: CardContent,
+    },
+    Update {
+        existing_id: String,
+        card_id: String,
+        title: String,
+        request: String,
+        #[serde(rename = "type")]
+        card_type: CardType,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        refresh: Option<RefreshSpec>,
+        #[serde(flatten)]
+        content: CardContent,
+    },
+    Resize {
+        existing_id: String,
+        card_id: String,
+        cols: u8,
+        rows: u8,
+    },
+    Move {
+        existing_id: String,
+        card_id: String,
+        position: usize,
+    },
+    Remove {
+        existing_id: String,
+        card_id: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HydratedDashboardPlan {
+    pub repo_root: PathBuf,
+    pub binary_path: PathBuf,
+    pub actions: Vec<HydratedPlanAction>,
+}
+
+pub fn parse_collected_content(card_type: CardType, raw_output: &str) -> CardContent {
+    let trimmed = raw_output.trim_end();
+    match card_type {
+        CardType::Chart => CardContent {
+            chart: Some(trimmed.to_string()),
+            ..Default::default()
+        },
+        CardType::Number => {
+            let mut lines = trimmed.lines();
+            let number = lines
+                .next()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            let caption = lines
+                .next()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            CardContent {
+                number,
+                caption,
+                ..Default::default()
+            }
+        }
+        CardType::Text => CardContent {
+            text: Some(trimmed.to_string()),
+            ..Default::default()
+        },
+    }
+}
+
+pub fn hydrate_plan<F, E>(
+    plan: DashboardPlan,
+    mut collect_fn: F,
+) -> Result<HydratedDashboardPlan, E>
+where
+    F: FnMut(&str) -> Result<String, E>,
+{
+    let mut actions = Vec::with_capacity(plan.actions.len());
+    for action in plan.actions {
+        let hydrated = match action {
+            PlanAction::Add {
+                card_id,
+                title,
+                request,
+                card_type,
+                cols,
+                rows,
+                refresh,
+                position,
+            } => {
+                let raw = collect_fn(&card_id)?;
+                let content = parse_collected_content(card_type, &raw);
+                HydratedPlanAction::Add {
+                    card_id,
+                    title,
+                    request,
+                    card_type,
+                    cols,
+                    rows,
+                    refresh,
+                    position,
+                    content,
+                }
+            }
+            PlanAction::Update {
+                existing_id,
+                card_id,
+                title,
+                request,
+                card_type,
+                refresh,
+            } => {
+                let raw = collect_fn(&card_id)?;
+                let content = parse_collected_content(card_type, &raw);
+                HydratedPlanAction::Update {
+                    existing_id,
+                    card_id,
+                    title,
+                    request,
+                    card_type,
+                    refresh,
+                    content,
+                }
+            }
+            PlanAction::Resize {
+                existing_id,
+                card_id,
+                cols,
+                rows,
+            } => HydratedPlanAction::Resize {
+                existing_id,
+                card_id,
+                cols,
+                rows,
+            },
+            PlanAction::Move {
+                existing_id,
+                card_id,
+                position,
+            } => HydratedPlanAction::Move {
+                existing_id,
+                card_id,
+                position,
+            },
+            PlanAction::Remove {
+                existing_id,
+                card_id,
+            } => HydratedPlanAction::Remove {
+                existing_id,
+                card_id,
+            },
+        };
+        actions.push(hydrated);
+    }
+
+    Ok(HydratedDashboardPlan {
+        repo_root: plan.repo_root,
+        binary_path: plan.binary_path,
+        actions,
+    })
+}
