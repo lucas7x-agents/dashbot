@@ -23,7 +23,8 @@
 use std::path::Path;
 
 use dashbot::manifest::planner::{
-    build_plan, build_refresh_command, parse_current_dashboard_json, ExistingDashboardCard,
+    build_plan, build_refresh_command, hydrate_plan, parse_collected_content,
+    parse_current_dashboard_json, CardContent, ExistingDashboardCard, HydratedPlanAction,
     PlanAction, RefreshSpec,
 };
 use dashbot::manifest::schema::{CardManifest, CardType};
@@ -354,4 +355,167 @@ fn parse_current_dashboard_json_supports_array_and_wrapped_cards_object() {
     assert_eq!(from_obj[0].refresh.as_ref().unwrap().every_seconds, 60);
 
     assert!(parse_current_dashboard_json("{ bad json").is_err());
+}
+
+// ============================================================================
+// 4. Phase 2 Live Payload Hydration (`hydrate_plan`, DB-13, SPEC §10.4, AC-P2-5)
+// ============================================================================
+
+#[test]
+fn parse_collected_content_splits_chart_number_caption_and_text() {
+    let chart = parse_collected_content(CardType::Chart, "type: bar\nmount,Used\n/,40.0\n");
+    assert_eq!(
+        chart,
+        CardContent {
+            chart: Some("type: bar\nmount,Used\n/,40.0".to_string()),
+            number: None,
+            caption: None,
+            text: None,
+        }
+    );
+
+    let num_with_cap = parse_collected_content(CardType::Number, "6/6\ndocker services up\n");
+    assert_eq!(
+        num_with_cap,
+        CardContent {
+            chart: None,
+            number: Some("6/6".to_string()),
+            caption: Some("docker services up".to_string()),
+            text: None,
+        }
+    );
+
+    let num_only = parse_collected_content(CardType::Number, "42.5%\n");
+    assert_eq!(
+        num_only,
+        CardContent {
+            chart: None,
+            number: Some("42.5%".to_string()),
+            caption: None,
+            text: None,
+        }
+    );
+
+    let text = parse_collected_content(CardType::Text, "line 1\nline 2\n");
+    assert_eq!(
+        text,
+        CardContent {
+            chart: None,
+            number: None,
+            caption: None,
+            text: Some("line 1\nline 2".to_string()),
+        }
+    );
+}
+
+#[test]
+fn hydrate_plan_populates_add_and_update_and_preserves_resize_move_remove() {
+    let manifest = sample_manifest();
+    let root = Path::new("/opt/dashbot");
+    let bin = Path::new("/opt/dashbot/dashbot");
+
+    let current = vec![
+        ExistingDashboardCard {
+            id: "dash-prom".to_string(),
+            title: "Old Title".to_string(),
+            request: Some("How many Prometheus targets are up?".to_string()),
+            card_type: Some(CardType::Number),
+            cols: 2,
+            rows: 1,
+            refresh: Some(RefreshSpec {
+                command: build_refresh_command(bin, root, "prom-targets-up"),
+                every_seconds: 120,
+            }),
+            position: Some(1),
+        },
+        ExistingDashboardCard {
+            id: "dash-disabled".to_string(),
+            title: "Disabled Card".to_string(),
+            request: Some("Should not be planned".to_string()),
+            card_type: Some(CardType::Text),
+            cols: 2,
+            rows: 1,
+            refresh: Some(RefreshSpec {
+                command: build_refresh_command(bin, root, "disabled-template"),
+                every_seconds: 60,
+            }),
+            position: Some(2),
+        },
+    ];
+
+    let base_plan = build_plan(&manifest, root, bin, Some(&current));
+    let mut collected_ids = Vec::new();
+    let hydrated = hydrate_plan(base_plan, |card_id| -> Result<String, String> {
+        collected_ids.push(card_id.to_string());
+        match card_id {
+            "prom-targets-up" => Ok("6/6\ndocker services up".to_string()),
+            "local-disk-usage" => Ok("type: bar\nunit: %\nmount,Used\n/,42.0".to_string()),
+            "static-summary" => Ok("Host: box\nUptime: 2d".to_string()),
+            other => Err(format!("unexpected card `{other}`")),
+        }
+    })
+    .expect("hydrate_plan must succeed");
+
+    // Only Add and Update actions invoke collector
+    assert_eq!(
+        collected_ids,
+        vec!["prom-targets-up", "local-disk-usage", "static-summary"]
+    );
+
+    let json_val: Value = serde_json::to_value(&hydrated).unwrap();
+    let actions = json_val["actions"].as_array().unwrap();
+
+    // Update carries flattened number + caption
+    let update = actions
+        .iter()
+        .find(|a| a["action"] == "update" && a["card_id"] == "prom-targets-up")
+        .expect("hydrated update action");
+    assert_eq!(update["number"], "6/6");
+    assert_eq!(update["caption"], "docker services up");
+    assert!(update.get("chart").is_none() && update.get("text").is_none());
+
+    // Add chart carries flattened chart string
+    let add_chart = actions
+        .iter()
+        .find(|a| a["action"] == "add" && a["card_id"] == "local-disk-usage")
+        .expect("hydrated chart add action");
+    assert_eq!(add_chart["chart"], "type: bar\nunit: %\nmount,Used\n/,42.0");
+    assert!(add_chart.get("number").is_none() && add_chart.get("text").is_none());
+
+    // Add text carries flattened text string
+    let add_text = actions
+        .iter()
+        .find(|a| a["action"] == "add" && a["card_id"] == "static-summary")
+        .expect("hydrated text add action");
+    assert_eq!(add_text["text"], "Host: box\nUptime: 2d");
+
+    // Resize, Move, Remove pass through unchanged
+    assert!(hydrated
+        .actions
+        .iter()
+        .any(|a| matches!(a, HydratedPlanAction::Resize { .. })));
+    assert!(hydrated
+        .actions
+        .iter()
+        .any(|a| matches!(a, HydratedPlanAction::Move { .. })));
+    assert!(hydrated
+        .actions
+        .iter()
+        .any(|a| matches!(a, HydratedPlanAction::Remove { .. })));
+}
+
+#[test]
+fn hydrate_plan_propagates_collector_error() {
+    let manifest = sample_manifest();
+    let base_plan = build_plan(
+        &manifest,
+        Path::new("/opt/dashbot"),
+        Path::new("/opt/dashbot/dashbot"),
+        None,
+    );
+    let err = hydrate_plan(base_plan, |card_id| -> Result<String, String> {
+        Err(format!("probe failed for {card_id}"))
+    })
+    .expect_err("collector error must abort hydration");
+    assert!(err.contains("prom-targets-up"));
 }

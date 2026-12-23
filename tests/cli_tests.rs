@@ -789,3 +789,131 @@ fn cli_env_overrides_and_config_precedence_work_without_flags() {
         String::from_utf8_lossy(&out_override.stderr)
     );
 }
+
+// ============================================================================
+// Phase 2 CLI Tests: `plan --with-content` & `--kanban-cli` (DB-12, DB-13)
+// ============================================================================
+
+#[test]
+fn cli_plan_with_content_hydrates_live_chart_number_and_text_payloads() {
+    let mock = MockPromServer::start();
+    let tmp = TempDir::new().unwrap();
+    let root_str = tmp.path().to_str().unwrap();
+    write_manifest(tmp.path(), &sample_manifest());
+
+    // Default `plan` omits content fields (backward compatibility)
+    let out_plain = run_dashbot(
+        &["--root", root_str, "--prometheus-url", &mock.base_url, "plan"],
+        &[],
+    );
+    assert_eq!(out_plain.status.code(), Some(0));
+    let plain_plan: Value = serde_json::from_slice(&out_plain.stdout).unwrap();
+    for action in plain_plan["actions"].as_array().unwrap() {
+        assert!(action.get("text").is_none());
+        assert!(action.get("chart").is_none());
+        assert!(action.get("number").is_none());
+    }
+
+    // `plan --with-content` populates text, chart, and number + caption live
+    let out_hydrated = run_dashbot(
+        &[
+            "--root",
+            root_str,
+            "--prometheus-url",
+            &mock.base_url,
+            "plan",
+            "--with-content",
+        ],
+        &[],
+    );
+    assert_eq!(
+        out_hydrated.status.code(),
+        Some(0),
+        "plan --with-content failed: {}",
+        String::from_utf8_lossy(&out_hydrated.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&out_hydrated.stdout).unwrap();
+    let actions = plan["actions"].as_array().unwrap();
+    assert_eq!(actions.len(), 3);
+
+    // Card 0: text
+    assert_eq!(actions[0]["card_id"], "local-summary");
+    assert!(!actions[0]["text"].as_str().unwrap().trim().is_empty());
+
+    // Card 1: chart
+    assert_eq!(actions[1]["card_id"], "local-disk");
+    assert!(actions[1]["chart"].as_str().unwrap().starts_with("type: bar\n"));
+
+    // Card 2: number + caption
+    assert_eq!(actions[2]["card_id"], "prom-targets");
+    assert_eq!(actions[2]["number"], "1/1");
+    assert_eq!(actions[2]["caption"], "targets healthy");
+
+    // Unreachable Prometheus during `plan --with-content` -> exit code 1, single-line stderr
+    let closed_url = closed_local_url();
+    let out_fail = run_dashbot(
+        &[
+            "--root",
+            root_str,
+            "--prometheus-url",
+            &closed_url,
+            "plan",
+            "--with-content",
+        ],
+        &[],
+    );
+    assert_eq!(out_fail.status.code(), Some(1));
+    assert_single_line_stderr(&out_fail);
+}
+
+#[test]
+fn cli_kanban_cli_flag_and_agents_dir_env_wire_agent_status_fallback() {
+    let tmp = TempDir::new().unwrap();
+    let root_str = tmp.path().to_str().unwrap();
+    let missing_kanban = tmp.path().join("missing-kanban-bin");
+    let agents_dir = tmp.path().join("Agents");
+    fs::create_dir_all(agents_dir.join("agent-one")).unwrap();
+    fs::create_dir_all(agents_dir.join("agent-two")).unwrap();
+
+    let manifest = json!({
+        "schema_version": 1,
+        "defaults": { "refresh_seconds": 60, "max_chart_rows": 15 },
+        "cards": [
+            {
+                "id": "kpi-agents",
+                "enabled": true,
+                "category": "agents",
+                "title": "OpenBot Agents",
+                "request": "How many OpenBot agents exist?",
+                "type": "number",
+                "layout": { "cols": 1, "rows": 1 },
+                "source": { "kind": "local", "collector": "agent_status" }
+            }
+        ]
+    });
+    write_manifest(tmp.path(), &manifest);
+
+    let out = run_dashbot(
+        &[
+            "--root",
+            root_str,
+            "--kanban-cli",
+            missing_kanban.to_str().unwrap(),
+            "collect",
+            "--card",
+            "kpi-agents",
+        ],
+        &[("DASHBOT_AGENTS_DIR", agents_dir.to_str().unwrap())],
+    );
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "agent_status CLI fallback failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0], "2");
+    assert!(lines[1].to_ascii_lowercase().contains("kanban"));
+}
