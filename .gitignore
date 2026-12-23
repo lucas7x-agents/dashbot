@@ -1,0 +1,5 @@
+target/
+dashbot
+config/dashbot.json
+catalog/discovered.json
+catalog/DISCOVERY.md

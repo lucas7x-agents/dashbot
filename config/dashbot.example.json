@@ -1,0 +1,6 @@
+{
+  "prometheus_url": "http://prometheus:9090",
+  "default_refresh_seconds": 60,
+  "http_timeout_seconds": 5,
+  "max_chart_rows": 15
+}

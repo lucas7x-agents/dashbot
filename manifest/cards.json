@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "defaults": {
+    "refresh_seconds": 60,
+    "max_chart_rows": 15
+  },
+  "cards": [
+    {
+      "id": "prom-targets-up",
+      "enabled": false,
+      "title": "Prometheus Targets",
+      "request": "How many Prometheus scrape targets are currently up?",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "prometheus",
+        "mode": "targets"
+      },
+      "format": {
+        "caption": "targets healthy"
+      }
+    },
+    {
+      "id": "local-disk-usage",
+      "enabled": false,
+      "title": "Disk Usage by Mount",
+      "request": "Show current disk usage percent across mounted filesystems",
+      "type": "chart",
+      "layout": { "cols": 2, "rows": 2 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "disk_usage"
+      },
+      "format": {
+        "chart_type": "bar",
+        "unit": "%",
+        "horizontal": true,
+        "max_rows": 10,
+        "decimals": 1
+      }
+    },
+    {
+      "id": "local-system-summary",
+      "enabled": false,
+      "title": "System Summary",
+      "request": "Show host uptime, load average, and memory overview",
+      "type": "text",
+      "layout": { "cols": 2, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "system_summary"
+      },
+      "format": {
+        "max_lines": 8
+      }
+    }
+  ]
+}
