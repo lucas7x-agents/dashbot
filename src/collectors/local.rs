@@ -486,14 +486,27 @@ pub fn collect_local_card_with_cpu_sample(
                     active, cpu.logical_cores, cpu.load_1m, cpu.load_5m, cpu.load_15m
                 ));
             }
-            if let Some(mem) = &local.memory.data {
-                lines.push(format!(
-                    "RAM: {:.2}/{:.2} GB ({:.1}%)",
-                    mem.used_bytes as f64 / BYTES_PER_GB,
-                    mem.total_bytes as f64 / BYTES_PER_GB,
-                    mem.used_pct
-                ));
-            }
+            // DB-17: prefer the cgroup v2 limit (memory.current/memory.max) over /proc/meminfo,
+            // and label the line with the source so a host can tell a container limit from host RAM.
+            let (used_bytes, max_bytes, used_pct, source) = match read_cgroup_v2_memory(sys_root) {
+                Some((used, max, pct)) => (used, max, pct, cgroup_v2_source_note()),
+                None => match &local.memory.data {
+                    Some(mem) => (
+                        mem.used_bytes,
+                        mem.total_bytes,
+                        mem.used_pct,
+                        meminfo_source_note(),
+                    ),
+                    None => (0, 0, 0.0, meminfo_source_note()),
+                },
+            };
+            lines.push(format!(
+                "RAM: {:.2}/{:.2} GB ({:.1}% in {})",
+                used_bytes as f64 / BYTES_PER_GB,
+                max_bytes as f64 / BYTES_PER_GB,
+                used_pct,
+                source
+            ));
             if let Some(ws) = &local.workspace.data {
                 lines.push(format!(
                     "Workspace: {:.2}/{:.2} GB ({:.1}%)",
@@ -545,6 +558,34 @@ fn chart_options(
             .min(HARD_MAX_CHART_SERIES),
         decimals: fmt.and_then(|f| f.decimals).unwrap_or(default_decimals),
     }
+}
+
+fn read_cgroup_v2_memory(sys_root: &SysRoot) -> Option<(u64, u64, f64)> {
+    let current_raw = std::fs::read_to_string(sys_root.join("sys/fs/cgroup/memory.current")).ok()?;
+    let max_raw = std::fs::read_to_string(sys_root.join("sys/fs/cgroup/memory.max")).ok()?;
+
+    let current_bytes: u64 = current_raw.trim().parse().ok()?;
+    let max_trimmed = max_raw.trim();
+    if max_trimmed == "max" {
+        return None;
+    }
+    let max_bytes: u64 = max_trimmed.parse().ok()?;
+    if max_bytes == 0 {
+        return None;
+    }
+
+    let used_pct = ((current_bytes as f64 / max_bytes as f64) * 100.0).clamp(0.0, 100.0);
+    Some((current_bytes, max_bytes, used_pct))
+}
+
+/// DB-17: label the RAM line with where the number came from so a host can tell a
+/// container limit from host memory at a glance. Fixed strings keep output stable.
+fn cgroup_v2_source_note() -> &'static str {
+    "cgroup v2"
+}
+
+fn meminfo_source_note() -> &'static str {
+    "/proc/meminfo"
 }
 
 fn format_uptime(seconds: f64) -> String {

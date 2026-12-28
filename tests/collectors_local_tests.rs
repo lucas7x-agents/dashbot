@@ -394,3 +394,127 @@ fn collect_local_card_runs_cleanly_against_real_linux_host() {
     assert!(!out.trim().is_empty());
     assert!(out.lines().count() <= 8);
 }
+
+// ============================================================================
+// 4. DB-17: Cgroup v2 Container RAM in `system_summary` (SPEC §10.2)
+// ============================================================================
+
+#[test]
+fn system_summary_prefers_cgroup_v2_memory_over_proc_meminfo() {
+    let sys = TempDir::new().unwrap();
+    let ws = TempDir::new().unwrap();
+    build_fixture(sys.path(), ws.path());
+
+    // Cgroup v2: 3.00 GiB used of 4.00 GiB max (75.0%), vs /proc/meminfo 7.63/15.26 GB (50.0%)
+    write_file(sys.path(), "sys/fs/cgroup/memory.current", "3221225472\n");
+    write_file(sys.path(), "sys/fs/cgroup/memory.max", "4294967296\n");
+
+    let root = SysRoot::new(sys.path());
+    let card = make_card(json!({
+        "id": "container-summary-cgv2",
+        "enabled": true,
+        "title": "OpenBot Container Summary",
+        "request": "Container summary",
+        "type": "text",
+        "layout": { "cols": 2, "rows": 2 },
+        "source": { "kind": "local", "collector": "system_summary" },
+        "format": { "max_lines": 10 }
+    }));
+
+    let out =
+        collect_local_card_with_cpu_sample(&card, &root, ws.path(), Duration::from_millis(0))
+            .expect("system_summary with cgroup v2 must succeed");
+
+    assert!(
+        out.contains("RAM: 3.00/4.00 GB (75.0% in cgroup v2)"),
+        "system_summary must prefer cgroup v2 memory.current/memory.max over /proc/meminfo, got:\n{out}"
+    );
+    assert!(
+        !out.contains("15.26"),
+        "system_summary must not emit host /proc/meminfo total when cgroup v2 limit is set, got:\n{out}"
+    );
+}
+
+#[test]
+fn system_summary_falls_back_to_proc_meminfo_when_cgroup_max_is_unlimited_or_invalid() {
+    let card = make_card(json!({
+        "id": "container-summary-fallback",
+        "enabled": true,
+        "title": "OpenBot Container Summary",
+        "request": "Container summary",
+        "type": "text",
+        "layout": { "cols": 2, "rows": 2 },
+        "source": { "kind": "local", "collector": "system_summary" },
+        "format": { "max_lines": 10 }
+    }));
+
+    for (case_name, current_val, max_val) in [
+        ("unlimited max", Some("1073741824\n"), Some("max\n")),
+        ("zero max", Some("1073741824\n"), Some("0\n")),
+        ("non-numeric max", Some("1073741824\n"), Some("invalid\n")),
+        ("missing memory.current", None, Some("4294967296\n")),
+        ("missing memory.max", Some("1073741824\n"), None),
+    ] {
+        let sys = TempDir::new().unwrap();
+        let ws = TempDir::new().unwrap();
+        build_fixture(sys.path(), ws.path());
+
+        if let Some(cur) = current_val {
+            write_file(sys.path(), "sys/fs/cgroup/memory.current", cur);
+        }
+        if let Some(max) = max_val {
+            write_file(sys.path(), "sys/fs/cgroup/memory.max", max);
+        }
+
+        let root = SysRoot::new(sys.path());
+        let out = collect_local_card_with_cpu_sample(
+            &card,
+            &root,
+            ws.path(),
+            Duration::from_millis(0),
+        )
+        .unwrap_or_else(|e| panic!("case `{case_name}` should fall back to /proc/meminfo: {e}"));
+
+        assert!(
+            out.contains("RAM: 7.63/15.26 GB (50.0% in /proc/meminfo)"),
+            "case `{case_name}` must fall back to /proc/meminfo, got:\n{out}"
+        );
+        // NOTE: the word "inf" is a substring of "/proc/meminfo", so guard only on
+        // actual non-finite number tokens.
+        for tok in out.split_whitespace().map(|t| t.trim_end_matches(['%', '(', ')', ','])) {
+            assert!(
+                tok != "NaN" && tok != "-inf" && tok != "inf" && tok != "+inf",
+                "case `{case_name}` must not emit a non-finite number, got:\n{out}"
+            );
+        }
+    }
+}
+
+#[test]
+fn system_summary_uses_cgroup_v2_memory_even_when_proc_meminfo_is_missing() {
+    let sys = TempDir::new().unwrap();
+    let ws = TempDir::new().unwrap();
+    write_file(sys.path(), "sys/fs/cgroup/memory.current", "1073741824\n");
+    write_file(sys.path(), "sys/fs/cgroup/memory.max", "4294967296\n");
+
+    let root = SysRoot::new(sys.path());
+    let card = make_card(json!({
+        "id": "container-summary-cgv2-only",
+        "enabled": true,
+        "title": "OpenBot Container Summary",
+        "request": "Container summary",
+        "type": "text",
+        "layout": { "cols": 2, "rows": 2 },
+        "source": { "kind": "local", "collector": "system_summary" },
+        "format": { "max_lines": 10 }
+    }));
+
+    let out =
+        collect_local_card_with_cpu_sample(&card, &root, ws.path(), Duration::from_millis(0))
+            .expect("system_summary with cgroup v2 and no /proc/meminfo must succeed");
+
+    assert!(
+        out.contains("RAM: 1.00/4.00 GB (25.0% in cgroup v2)"),
+        "expected cgroup v2 RAM line even without /proc/meminfo, got:\n{out}"
+    );
+}
