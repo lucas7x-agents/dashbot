@@ -10,6 +10,7 @@
 use std::fs;
 use std::path::Path;
 
+use chrono::{Duration, Utc};
 use dashbot::collectors::agents::{collect_agent_status_card, collect_agent_status_from_json};
 use dashbot::collectors::formatters::RUNTIME_EXIT_CODE;
 use dashbot::manifest::schema::{
@@ -182,12 +183,16 @@ fn agent_status_chart_supports_pipeline_and_capacity_views() {
     assert!(out_pipe.contains("horizontal: true\n"));
     assert!(out_pipe.contains("QA_RED,1"));
     assert!(out_pipe.contains("DEV_IMPL,1"));
+    assert!(out_pipe.contains("QA_GREEN,0"));
     assert!(out_pipe.contains("INTEGRATION_CHECK,1"));
     assert!(out_pipe.contains("BLOCKED,1"));
     assert!(out_pipe.contains("ESCALATED,1"));
-    assert!(out_pipe.contains("DONE,2"));
+    assert!(
+        !out_pipe.contains("DONE"),
+        "DB-18: pipeline chart must exclude DONE so active stages stay readable:\n{out_pipe}"
+    );
 
-    // Omitted params defaults to pipeline view
+    // Omitted params defaults to pipeline view (also excludes DONE)
     let card_default_pipe = make_agent_card(
         "openbot-kanban-pipeline-default",
         CardType::Chart,
@@ -199,7 +204,12 @@ fn agent_status_chart_supports_pipeline_and_capacity_views() {
         }),
     );
     let out_default = collect_agent_status_from_json(&card_default_pipe, &board).unwrap();
-    assert!(out_default.contains("DONE,2"));
+    assert!(out_default.contains("QA_RED,1"));
+    assert!(out_default.contains("DEV_IMPL,1"));
+    assert!(
+        !out_default.contains("DONE"),
+        "DB-18: default pipeline chart must exclude DONE:\n{out_default}"
+    );
 
     // Capacity view emits active_tasks per agent
     let card_cap = make_agent_card(
@@ -382,4 +392,315 @@ fn agent_status_live_kanban_cli_smoke_test() {
         .expect("live kanban pipeline chart must succeed");
     assert!(out_pipe.starts_with("type: bar\n"));
     assert!(!out_pipe.contains("```"));
+    assert!(
+        !out_pipe.contains("DONE"),
+        "DB-18: live pipeline chart must exclude DONE:\n{out_pipe}"
+    );
+
+    let card_done_7d = make_agent_card(
+        "live-tasks-done-7d",
+        CardType::Number,
+        Some(json!({ "view": "done_7d" })),
+        None,
+    );
+    let out_done = collect_agent_status_card(&card_done_7d, kanban, agents_dir)
+        .expect("live kanban done_7d KPI card must succeed");
+    let done_lines: Vec<&str> = out_done.lines().collect();
+    assert_eq!(done_lines.len(), 2);
+    let done_7d_count = done_lines[0]
+        .parse::<usize>()
+        .expect("done_7d value must be an integer count");
+    assert!(
+        done_lines[1].to_ascii_lowercase().contains("prev 7d"),
+        "DB-20: live done_7d caption must report WoW comparison against prev 7d, got: {}",
+        done_lines[1]
+    );
+
+    let card_done_all = make_agent_card(
+        "live-tasks-done-all-time",
+        CardType::Number,
+        Some(json!({ "view": "done_all_time" })),
+        None,
+    );
+    let out_all = collect_agent_status_card(&card_done_all, kanban, agents_dir)
+        .expect("live kanban done_all_time KPI card must succeed");
+    let all_lines: Vec<&str> = out_all.lines().collect();
+    assert_eq!(all_lines.len(), 2);
+    let done_all_count = all_lines[0]
+        .parse::<usize>()
+        .expect("done_all_time value must be an integer count");
+    assert!(
+        done_all_count >= done_7d_count,
+        "all-time DONE count ({done_all_count}) must be >= 7d DONE count ({done_7d_count})"
+    );
+    assert!(
+        all_lines[1].to_ascii_lowercase().contains("all-time"),
+        "done_all_time caption must include 'all-time', got: {}",
+        all_lines[1]
+    );
+}
+
+#[test]
+fn agent_status_number_done_7d_counts_recent_completed_and_updated_tasks() {
+    let now = Utc::now();
+    let recent_1d = (now - Duration::days(1)).to_rfc3339();
+    let recent_5d = (now - Duration::days(5)).to_rfc3339();
+    let recent_1h = (now - Duration::hours(1)).to_rfc3339();
+    let stale_10d = (now - Duration::days(10)).to_rfc3339();
+    let stale_14d = (now - Duration::days(14)).to_rfc3339();
+
+    let board = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "DB-01", "state": "DONE", "completed_at": recent_1d },
+            { "id": "DB-02", "state": "DONE", "updated_at": recent_5d },
+            { "id": "DB-03", "state": "DONE", "completed_at": stale_10d },
+            { "id": "DB-04", "state": "DONE", "updated_at": stale_14d },
+            { "id": "DB-05", "state": "DEV_IMPL", "updated_at": recent_1h },
+            { "id": "DB-06", "state": "QA_RED", "completed_at": recent_1h }
+        ]
+    })
+    .to_string();
+
+    let card = make_agent_card(
+        "kpi-tasks-done-7d",
+        CardType::Number,
+        Some(json!({ "view": "done_7d" })),
+        None,
+    );
+    let out = collect_agent_status_from_json(&card, &board)
+        .expect("done_7d number card must succeed when timestamps are present");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "number card must emit value + caption:\n{out}");
+    assert_eq!(
+        lines[0], "2",
+        "only DONE tasks within the last 7 days must be counted"
+    );
+    let caption_lower = lines[1].to_ascii_lowercase();
+    assert!(
+        caption_lower.contains("7d"),
+        "caption must indicate 7d window when timestamps are present, got: {}",
+        lines[1]
+    );
+    assert!(
+        !caption_lower.contains("all-time"),
+        "caption must not say all-time when timestamps are present, got: {}",
+        lines[1]
+    );
+}
+
+#[test]
+fn agent_status_number_done_7d_falls_back_to_all_time_when_timestamps_absent() {
+    let board = sample_board_json();
+    let card = make_agent_card(
+        "kpi-tasks-done-7d",
+        CardType::Number,
+        Some(json!({ "view": "done_7d" })),
+        None,
+    );
+
+    let out = collect_agent_status_from_json(&card, &board)
+        .expect("done_7d must fall back to total DONE when timestamps are absent");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "number card must emit value + caption:\n{out}");
+    assert_eq!(
+        lines[0], "2",
+        "fallback must count all DONE tasks in board snapshot"
+    );
+    assert!(
+        lines[1].to_ascii_lowercase().contains("all-time"),
+        "fallback caption must include 'all-time', got: {}",
+        lines[1]
+    );
+
+    // Zero DONE tasks edge case
+    let empty_board = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "DB-18", "state": "QA_RED" }
+        ]
+    })
+    .to_string();
+    let out_zero = collect_agent_status_from_json(&card, &empty_board)
+        .expect("done_7d with zero DONE tasks must succeed");
+    let zero_lines: Vec<&str> = out_zero.lines().collect();
+    assert_eq!(zero_lines.len(), 2);
+    assert_eq!(zero_lines[0], "0");
+    assert!(!zero_lines[1].trim().is_empty());
+}
+
+#[test]
+fn agent_status_number_rejects_unknown_view_param() {
+    let card = make_agent_card(
+        "kpi-bad-view",
+        CardType::Number,
+        Some(json!({ "view": "unknown_view" })),
+        None,
+    );
+    let err = collect_agent_status_from_json(&card, &sample_board_json())
+        .expect_err("unknown number view must return FormatError");
+    assert_eq!(err.exit_code(), RUNTIME_EXIT_CODE);
+    assert_eq!(err.to_string().lines().count(), 1);
+}
+
+#[test]
+fn agent_status_number_done_all_time_counts_all_done_tasks() {
+    let now = Utc::now();
+    let recent_1d = (now - Duration::days(1)).to_rfc3339();
+    let prev_10d = (now - Duration::days(10)).to_rfc3339();
+    let old_30d = (now - Duration::days(30)).to_rfc3339();
+
+    // Counts all DONE tasks regardless of timestamp age or presence
+    let board = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "DB-01", "state": "DONE", "completed_at": recent_1d },
+            { "id": "DB-02", "state": "DONE", "updated_at": prev_10d },
+            { "id": "DB-03", "state": "DONE", "updated_at": old_30d },
+            { "id": "DB-04", "state": "DONE" },
+            { "id": "DB-05", "state": "DEV_IMPL", "updated_at": recent_1d },
+            { "id": "DB-06", "state": "QA_RED", "updated_at": recent_1d }
+        ]
+    })
+    .to_string();
+
+    let card = make_agent_card(
+        "openbot-tasks-done-all-time",
+        CardType::Number,
+        Some(json!({ "view": "done_all_time" })),
+        None,
+    );
+    let out = collect_agent_status_from_json(&card, &board)
+        .expect("done_all_time number card must succeed");
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(lines.len(), 2, "number card must emit value + caption:\n{out}");
+    assert_eq!(lines[0], "4", "done_all_time must count every DONE task");
+    assert!(
+        lines[1].to_ascii_lowercase().contains("all-time"),
+        "default done_all_time caption must include 'all-time', got: {}",
+        lines[1]
+    );
+
+    // Custom caption overrides default
+    let card_custom = make_agent_card(
+        "openbot-tasks-done-all-time-custom",
+        CardType::Number,
+        Some(json!({ "view": "done_all_time" })),
+        Some(CardFormat {
+            caption: Some("total shipped".to_string()),
+            ..Default::default()
+        }),
+    );
+    let out_custom = collect_agent_status_from_json(&card_custom, &board).unwrap();
+    let custom_lines: Vec<&str> = out_custom.lines().collect();
+    assert_eq!(custom_lines, vec!["4", "total shipped"]);
+
+    // Zero DONE tasks edge case
+    let empty_board = json!({
+        "capacity": [],
+        "tasks": [{ "id": "DB-20", "state": "QA_RED" }]
+    })
+    .to_string();
+    let out_zero = collect_agent_status_from_json(&card, &empty_board).unwrap();
+    let zero_lines: Vec<&str> = out_zero.lines().collect();
+    assert_eq!(zero_lines.len(), 2);
+    assert_eq!(zero_lines[0], "0");
+}
+
+#[test]
+fn agent_status_number_done_7d_reports_wow_delta_vs_prev_7d() {
+    let now = Utc::now();
+    let d1 = (now - Duration::days(1)).to_rfc3339();
+    let d2 = (now - Duration::days(2)).to_rfc3339();
+    let d3 = (now - Duration::days(3)).to_rfc3339();
+    let d4 = (now - Duration::days(4)).to_rfc3339();
+    let d5 = (now - Duration::days(5)).to_rfc3339();
+    let p8 = (now - Duration::days(8)).to_rfc3339();
+    let p9 = (now - Duration::days(9)).to_rfc3339();
+    let p10 = (now - Duration::days(10)).to_rfc3339();
+    let p12 = (now - Duration::days(12)).to_rfc3339();
+    let old_20d = (now - Duration::days(20)).to_rfc3339();
+
+    let card = make_agent_card(
+        "openbot-tasks-done-7d",
+        CardType::Number,
+        Some(json!({ "view": "done_7d" })),
+        None,
+    );
+
+    // 1) Positive delta: 5 in last 7d vs 4 in prev 7d -> "+25% vs prev 7d"
+    let board_pos = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "T-1", "state": "DONE", "completed_at": d1 },
+            { "id": "T-2", "state": "DONE", "updated_at": d2 },
+            { "id": "T-3", "state": "DONE", "updated_at": d3 },
+            { "id": "T-4", "state": "DONE", "updated_at": d4 },
+            { "id": "T-5", "state": "DONE", "updated_at": d5 },
+            { "id": "P-1", "state": "DONE", "completed_at": p8 },
+            { "id": "P-2", "state": "DONE", "updated_at": p9 },
+            { "id": "P-3", "state": "DONE", "updated_at": p10 },
+            { "id": "P-4", "state": "DONE", "updated_at": p12 },
+            { "id": "OLD-1", "state": "DONE", "updated_at": old_20d },
+            { "id": "ACT-1", "state": "DEV_IMPL", "updated_at": d1 },
+            { "id": "ACT-2", "state": "QA_RED", "updated_at": p9 }
+        ]
+    })
+    .to_string();
+    let out_pos = collect_agent_status_from_json(&card, &board_pos).unwrap();
+    let pos_lines: Vec<&str> = out_pos.lines().collect();
+    assert_eq!(pos_lines, vec!["5", "+25% vs prev 7d"]);
+
+    // 2) Negative delta: 2 in last 7d vs 4 in prev 7d -> "-50% vs prev 7d"
+    let board_neg = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "T-1", "state": "DONE", "updated_at": d1 },
+            { "id": "T-2", "state": "DONE", "updated_at": d3 },
+            { "id": "P-1", "state": "DONE", "updated_at": p8 },
+            { "id": "P-2", "state": "DONE", "updated_at": p9 },
+            { "id": "P-3", "state": "DONE", "updated_at": p10 },
+            { "id": "P-4", "state": "DONE", "updated_at": p12 }
+        ]
+    })
+    .to_string();
+    let out_neg = collect_agent_status_from_json(&card, &board_neg).unwrap();
+    let neg_lines: Vec<&str> = out_neg.lines().collect();
+    assert_eq!(neg_lines, vec!["2", "-50% vs prev 7d"]);
+
+    // 3) Flat (0% delta): 2 in last 7d vs 2 in prev 7d -> "0% vs prev 7d" or "+0% vs prev 7d"
+    let board_flat = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "T-1", "state": "DONE", "updated_at": d1 },
+            { "id": "T-2", "state": "DONE", "updated_at": d4 },
+            { "id": "P-1", "state": "DONE", "updated_at": p8 },
+            { "id": "P-2", "state": "DONE", "updated_at": p12 }
+        ]
+    })
+    .to_string();
+    let out_flat = collect_agent_status_from_json(&card, &board_flat).unwrap();
+    let flat_lines: Vec<&str> = out_flat.lines().collect();
+    assert_eq!(flat_lines.len(), 2);
+    assert_eq!(flat_lines[0], "2");
+    assert!(
+        flat_lines[1] == "0% vs prev 7d" || flat_lines[1] == "+0% vs prev 7d",
+        "flat WoW delta must format as '0% vs prev 7d' or '+0% vs prev 7d', got: {}",
+        flat_lines[1]
+    );
+
+    // 4) Previous 7d is zero: 3 in last 7d vs 0 in prev 7d (older 20d task ignored) -> "prev 7d: 0"
+    let board_zero_prev = json!({
+        "capacity": [],
+        "tasks": [
+            { "id": "T-1", "state": "DONE", "updated_at": d1 },
+            { "id": "T-2", "state": "DONE", "updated_at": d2 },
+            { "id": "T-3", "state": "DONE", "updated_at": d5 },
+            { "id": "OLD-1", "state": "DONE", "updated_at": old_20d }
+        ]
+    })
+    .to_string();
+    let out_zero_prev = collect_agent_status_from_json(&card, &board_zero_prev).unwrap();
+    let zp_lines: Vec<&str> = out_zero_prev.lines().collect();
+    assert_eq!(zp_lines, vec!["3", "prev 7d: 0"]);
 }

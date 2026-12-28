@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+use chrono::{DateTime, Duration, Utc};
 use serde::Deserialize;
 
 use crate::collectors::formatters::{
@@ -18,7 +19,6 @@ const PIPELINE_STATES: &[&str] = &[
     "INTEGRATION_CHECK",
     "BLOCKED",
     "ESCALATED",
-    "DONE",
 ];
 
 #[derive(Debug, Deserialize)]
@@ -44,6 +44,10 @@ struct BoardTask {
     state: String,
     #[serde(default)]
     claimed_by_name: Option<String>,
+    #[serde(default)]
+    completed_at: Option<String>,
+    #[serde(default)]
+    updated_at: Option<String>,
 }
 
 fn ensure_agent_status_params(
@@ -158,25 +162,97 @@ pub fn collect_agent_status_from_json(
 
     let fmt = card.format.clone().unwrap_or_default();
     match card.card_type {
-        CardType::Number => format_agent_number(&board, &fmt),
+        CardType::Number => format_agent_number(&board, params, &fmt),
         CardType::Text => format_agent_roster(&board, &fmt),
         CardType::Chart => format_agent_chart(&board, params, &fmt),
     }
 }
 
-fn format_agent_number(board: &BoardSnapshot, fmt: &CardFormat) -> Result<String, FormatError> {
-    let total = board.capacity.len();
-    let enabled = board.capacity.iter().filter(|a| a.is_enabled).count();
-    let busy = board
-        .capacity
-        .iter()
-        .filter(|a| a.is_enabled && a.active_tasks > 0)
-        .count();
+fn format_agent_number(
+    board: &BoardSnapshot,
+    params: Option<&serde_json::Map<String, serde_json::Value>>,
+    fmt: &CardFormat,
+) -> Result<String, FormatError> {
+    let view = params
+        .and_then(|p| p.get("view"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("agents");
 
-    let value = format!("{enabled}/{total}");
-    let default_caption = format!("agents enabled ({busy} busy)");
-    let caption = fmt.caption.as_deref().unwrap_or(&default_caption);
-    format_number_text(&value, Some(caption))
+    match view {
+        "agents" => {
+            let total = board.capacity.len();
+            let enabled = board.capacity.iter().filter(|a| a.is_enabled).count();
+            let busy = board
+                .capacity
+                .iter()
+                .filter(|a| a.is_enabled && a.active_tasks > 0)
+                .count();
+
+            let value = format!("{enabled}/{total}");
+            let default_caption = format!("agents enabled ({busy} busy)");
+            let caption = fmt.caption.as_deref().unwrap_or(&default_caption);
+            format_number_text(&value, Some(caption))
+        }
+        "done_7d" => {
+            let has_timestamps = board.tasks.iter().any(|t| {
+                t.completed_at.as_deref().is_some_and(|s| !s.is_empty())
+                    || t.updated_at.as_deref().is_some_and(|s| !s.is_empty())
+            });
+
+            let (count, default_caption) = if has_timestamps {
+                let now = Utc::now();
+                let cutoff_7d = now - Duration::days(7);
+                let cutoff_14d = now - Duration::days(14);
+                let mut recent_7d = 0usize;
+                let mut prev_7d = 0usize;
+
+                for task in board.tasks.iter().filter(|t| t.state == "DONE") {
+                    let ts = task
+                        .completed_at
+                        .as_deref()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| task.updated_at.as_deref().filter(|s| !s.is_empty()));
+                    if let Some(dt) = ts
+                        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                        .map(|d| d.with_timezone(&Utc))
+                    {
+                        if dt >= cutoff_7d {
+                            recent_7d += 1;
+                        } else if dt >= cutoff_14d {
+                            prev_7d += 1;
+                        }
+                    }
+                }
+
+                let caption = if prev_7d == 0 {
+                    "prev 7d: 0".to_string()
+                } else {
+                    let pct = (((recent_7d as f64 - prev_7d as f64) / prev_7d as f64) * 100.0)
+                        .round() as i64;
+                    if pct > 0 {
+                        format!("+{pct}% vs prev 7d")
+                    } else {
+                        format!("{pct}% vs prev 7d")
+                    }
+                };
+                (recent_7d, caption)
+            } else {
+                let total_done = board.tasks.iter().filter(|t| t.state == "DONE").count();
+                (total_done, "tasks done (all-time)".to_string())
+            };
+
+            let caption = fmt.caption.as_deref().unwrap_or(&default_caption);
+            format_number_text(&count.to_string(), Some(caption))
+        }
+        "done_all_time" => {
+            let total_done = board.tasks.iter().filter(|t| t.state == "DONE").count();
+            let caption = fmt.caption.as_deref().unwrap_or("tasks done (all-time)");
+            format_number_text(&total_done.to_string(), Some(caption))
+        }
+        other => Err(FormatError::new(format!(
+            "unsupported agent_status number view `{other}` (expected `agents`, `done_7d`, or `done_all_time`)"
+        ))),
+    }
 }
 
 fn format_agent_roster(board: &BoardSnapshot, fmt: &CardFormat) -> Result<String, FormatError> {

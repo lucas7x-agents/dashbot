@@ -298,7 +298,7 @@
       "title": "OpenBot Agent Roster",
       "request": "Show each OpenBot agent's role, ready/busy state, slots, and claimed Kanban task",
       "type": "text",
-      "layout": { "cols": 2, "rows": 2 },
+      "layout": { "cols": 4, "rows": 2 },
       "refresh": { "enabled": true, "every_seconds": 60 },
       "source": {
         "kind": "local",
@@ -329,6 +329,40 @@
         "horizontal": true,
         "max_rows": 10,
         "decimals": 0
+      }
+    },
+    {
+      "id": "openbot-tasks-done-7d",
+      "enabled": true,
+      "category": "agents",
+      "title": "Tasks Done (7d)",
+      "request": "Show count of DONE Kanban tasks completed in the last 7 days",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "agent_status",
+        "params": {
+          "view": "done_7d"
+        }
+      }
+    },
+    {
+      "id": "openbot-tasks-done-all-time",
+      "enabled": true,
+      "category": "agents",
+      "title": "Tasks Done (All-Time)",
+      "request": "Show total count of DONE Kanban tasks all-time",
+      "type": "number",
+      "layout": { "cols": 1, "rows": 1 },
+      "refresh": { "enabled": true, "every_seconds": 60 },
+      "source": {
+        "kind": "local",
+        "collector": "agent_status",
+        "params": {
+          "view": "done_all_time"
+        }
       }
     },
     {

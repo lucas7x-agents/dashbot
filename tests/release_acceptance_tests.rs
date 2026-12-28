@@ -302,8 +302,8 @@ fn phase2_readme_documents_curated_layout_with_content_agent_status_and_git_poli
         );
     }
     assert!(
-        lower.contains("24") && lower.contains("kpi"),
-        "Phase 2 README.md must document the 24-card curated layout and top KPI strip"
+        lower.contains("26") && lower.contains("kpi"),
+        "Phase 2 README.md must document the 26-card curated layout and top KPI strip"
     );
 }
 
@@ -396,8 +396,8 @@ fn phase2_static_musl_binary_supports_phase2_cli_and_curated_relocated_plan() {
     let actions = plan["actions"].as_array().unwrap();
     assert_eq!(
         actions.len(),
-        24,
-        "relocated Phase 2 plan must emit 24 add actions for the curated manifest"
+        26,
+        "relocated Phase 2 plan must emit 26 add actions for the curated manifest (24 baseline + openbot-tasks-done-7d + openbot-tasks-done-all-time)"
     );
     for action in actions {
         assert_eq!(action["action"], "add");

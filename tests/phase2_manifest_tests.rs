@@ -28,8 +28,8 @@ fn phase2_manifest_has_24_enabled_cards_in_curated_order_plus_2_disabled_templat
 
     assert_eq!(
         enabled.len(),
-        24,
-        "SPEC §10.1 requires exactly 24 enabled curated cards"
+        26,
+        "SPEC §10.1 + DB-18/DB-20 requires 26 enabled curated cards (24 baseline + openbot-tasks-done-7d + openbot-tasks-done-all-time)"
     );
     assert!(enabled.len() <= MAX_ENABLED_CARDS);
     assert_eq!(
@@ -55,8 +55,10 @@ fn phase2_manifest_has_24_enabled_cards_in_curated_order_plus_2_disabled_templat
         ("host-network-rx-tx", "host", 2, 2, CardType::Chart),
         ("docker-targets-health", "docker", 2, 2, CardType::Text),
         ("docker-scrape-duration", "docker", 2, 2, CardType::Chart),
-        ("openbot-agent-roster", "agents", 2, 2, CardType::Text),
+        ("openbot-agent-roster", "agents", 4, 2, CardType::Text),
         ("openbot-kanban-pipeline", "agents", 2, 2, CardType::Chart),
+        ("openbot-tasks-done-7d", "agents", 1, 1, CardType::Number),
+        ("openbot-tasks-done-all-time", "agents", 1, 1, CardType::Number),
         ("postgres-db-sizes", "databases", 2, 2, CardType::Chart),
         ("postgres-connections", "databases", 2, 2, CardType::Chart),
         ("redis-memory-trend", "databases", 2, 2, CardType::Chart),
@@ -310,6 +312,8 @@ fn phase2_agent_cards_wire_agent_status_collector() {
         "kpi-openbot-agents",
         "openbot-agent-roster",
         "openbot-kanban-pipeline",
+        "openbot-tasks-done-7d",
+        "openbot-tasks-done-all-time",
     ] {
         let card = by_id(id);
         assert!(card.enabled);
@@ -323,6 +327,22 @@ fn phase2_agent_cards_wire_agent_status_collector() {
                             .and_then(|p| p.get("view"))
                             .and_then(|v| v.as_str()),
                         Some("pipeline")
+                    );
+                } else if id == "openbot-tasks-done-7d" {
+                    assert_eq!(
+                        params
+                            .as_ref()
+                            .and_then(|p| p.get("view"))
+                            .and_then(|v| v.as_str()),
+                        Some("done_7d")
+                    );
+                } else if id == "openbot-tasks-done-all-time" {
+                    assert_eq!(
+                        params
+                            .as_ref()
+                            .and_then(|p| p.get("view"))
+                            .and_then(|v| v.as_str()),
+                        Some("done_all_time")
                     );
                 }
             }

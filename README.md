@@ -5,9 +5,9 @@
 ## Capabilities & Scope (v1 / Phase 2)
 
 - **Read-only discovery:** Catalogs readable local/system metrics (`/proc`, `statvfs`, cgroups, workspace) and all active scrape targets + exposed metrics from a local Docker-network Prometheus server (`http://prometheus:9090`, no authentication).
-- **Curated 24-card 4-column layout:** `manifest/cards.json` ships with **24 enabled cards** (packing cleanly into 4-column rows with **60s** refresh and **zero AI turns**) plus 2 disabled per-container `cAdvisor` templates:
+- **Curated 26-card 4-column layout:** `manifest/cards.json` ships with **26 enabled cards** (packing cleanly into 4-column rows with **60s** refresh and **zero AI turns**) plus 2 disabled per-container `cAdvisor` templates:
   - **Top KPI strip (`kpi`):** 8 × `1×1` `number` cards across the top 2 rows (Host CPU, Host RAM, Host Disk, Docker Services, OpenBot Agents, Host 1m Load, Host Uptime, Data Stores).
-  - **Category groups (`2×2` cards):** `host` (CPU/RAM/disk/network via `node_exporter`), `docker` (Prometheus targets health & scrape latency), `agents` (OpenBot agent roster & Kanban pipeline via `agent_status`), `databases` (Postgres & Redis), `proxy` (Traefik requests by service/status), and `openbot-runtime` (explicitly labeled OpenBot container summary & top processes).
+  - **Category groups (`2×2` cards, `agents` tuned for readability):** `host` (CPU/RAM/disk/network via `node_exporter`), `docker` (Prometheus targets health & scrape latency), `agents` (`4×2` OpenBot agent roster, `2×2` Kanban pipeline, `1×1` Tasks Done (7d) with WoW delta, and `1×1` Tasks Done (All-Time) via `agent_status`), `databases` (Postgres & Redis), `proxy` (Traefik requests by service/status), and `openbot-runtime` (explicitly labeled OpenBot container summary & top processes).
 - **Host vs. container sourcing:** All `kpi` and `host` cards query Prometheus `node_exporter` (never local container `/proc` or `statvfs`). Container-scoped local collectors live strictly in `openbot-runtime`. Per-container `cAdvisor` templates (`docker-containers-ram`, `docker-containers-cpu`) stay disabled until `cAdvisor` exposes per-container series on the host.
 - **Strict OpenBot output contracts:** Supports `chart` (concise summary rows, `<= 20` rows, `<= 8` series, no markdown fences), `number` (1–2 lines), and `text` cards.
 - **Explicit v1 out of scope:** Remote or authenticated Prometheus endpoints, multi-cluster federation, custom web UI/HTTP servers, alerting/notifications, and external time-series databases.
@@ -67,7 +67,7 @@ If Prometheus is unreachable, local discovery still succeeds and records the Pro
 ### 4. Select, Tune & Validate Cards
 
 Review `catalog/DISCOVERY.md`, then edit `manifest/cards.json`:
-- Enable or disable cards (up to `60` enabled cards; default curated manifest enables `24` cards).
+- Enable or disable cards (up to `60` enabled cards; default curated manifest enables `26` cards).
 - Tune `layout` (`cols`: `1..=4`, `rows`: `1..=4`) and `refresh.every_seconds` (defaults to `60`, bounds `10..=86400`).
 - Validate schema guardrails and probe every enabled collector live:
 
